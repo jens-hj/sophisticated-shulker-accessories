@@ -1,0 +1,167 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.150'
+    id 'com.modrinth.minotaur' version '2.10.0'
+}
+
+java { withSourcesJar(); toolchain.languageVersion = JavaLanguageVersion.of(21) }
+base { archivesName = 'sophisticated-shulker-accessories' }
+repositories {
+    mavenCentral()
+    exclusiveContent {
+        forRepository { maven { name = 'modrinth'; url = 'https://api.modrinth.com/maven' } }
+        filter { includeGroup 'maven.modrinth' }
+    }
+}
+
+sourceSets {
+    testmod {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+    }
+}
+
+dependencies {
+    // Everything is compile-only: dev and test runs take the real jars from a modpack instance (-PpackMods).
+    compileOnly("maven.modrinth:sophisticated-storage:${project.sophisticated_storage_version}") { transitive = false }
+    compileOnly("maven.modrinth:sophisticated-core:${project.sophisticated_core_version}") { transitive = false }
+    compileOnly("maven.modrinth:accessories:${project.accessories_version}") { transitive = false }
+    compileOnly("maven.modrinth:accessorify:${project.accessorify_version}") { transitive = false }
+}
+
+def clientTestDirectory = layout.buildDirectory.dir('run/clientTest').get().asFile
+def gameTestDirectory = layout.buildDirectory.dir('run/gameTest').get().asFile
+// -PpackMods=<dir> symlinks the required mod jars from a modpack instance.
+def packMods = providers.gradleProperty('packMods')
+def packModNames = providers.gradleProperty('packModNames').getOrElse(
+    'sophisticatedcore-,sophisticatedstorage-1,accessories-neoforge-,accessorify-,fzzy_config-,owo-lib-,kotlinforforge-')
+neoForge {
+    version = project.neo_version
+    mods {
+        shulker_accessories { sourceSet sourceSets.main }
+        shulker_accessories_test { sourceSet sourceSets.testmod }
+    }
+    runs {
+        client { client() }
+        server { server(); programArgument '--nogui' }
+        gameTestServer {
+            type = 'gameTestServer'
+            sourceSet = sourceSets.testmod
+            gameDirectory = gameTestDirectory
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'shulker_accessories'
+        }
+        // Opens a worn shulker on a real client, see scripts/headless.py and src/testmod/.../ClientTest.java
+        clientTest {
+            client()
+            sourceSet = sourceSets.testmod
+            gameDirectory = clientTestDirectory
+            programArguments.addAll('--width', '1280', '--height', '720')
+            systemProperty 'shulkeraccessories.clientTest', layout.buildDirectory.dir('clientTest').get().asFile.absolutePath
+        }
+    }
+    runs.configureEach { jvmArgument '-Xmx4G' }
+}
+
+def prepareRun = { File directory ->
+    directory.mkdirs()
+    // Keep every graphical launch silent and free of first-run screens.
+    def options = new File(directory, 'options.txt')
+    def lines = options.exists() ? options.readLines().findAll {
+        !(it.split(':', 2)[0] in ['soundCategory_master', 'soundCategory_music', 'onboardAccessibility',
+                                  'narrator', 'pauseOnLostFocus', 'fullscreen', 'tutorialStep'])
+    } : []
+    options.text = (lines + ['soundCategory_master:0.0', 'soundCategory_music:0.0',
+        'onboardAccessibility:false', 'narrator:0', 'pauseOnLostFocus:false', 'fullscreen:false',
+        'tutorialStep:none']).join('\n') + '\n'
+    def mods = new File(directory, 'mods'); mods.mkdirs()
+    mods.listFiles().findAll { java.nio.file.Files.isSymbolicLink(it.toPath()) }.each { it.delete() }
+    if (packMods.isPresent()) {
+        def wanted = packModNames.split(',').findAll { it }
+        new File(packMods.get()).listFiles().findAll { jar ->
+            jar.name.endsWith('.jar') && !jar.name.startsWith('sophisticated-shulker-accessories-') &&
+                wanted.any { jar.name.startsWith(it) }
+        }.each { source ->
+            java.nio.file.Files.createSymbolicLink(new File(mods, source.name).toPath(), source.toPath().toRealPath())
+        }
+    }
+}
+tasks.named('runClient') { doFirst { prepareRun(file('run')) } }
+tasks.named('runServer') { doFirst { prepareRun(file('run')) } }
+tasks.named('runGameTestServer') {
+    doFirst {
+        prepareRun(gameTestDirectory)
+        new File(gameTestDirectory, 'world').deleteDir()
+    }
+}
+tasks.named('runClientTest') {
+    doFirst {
+        prepareRun(clientTestDirectory)
+        new File(clientTestDirectory, 'saves/clienttest').deleteDir()
+        def options = new File(clientTestDirectory, 'options.txt')
+        def keep = options.readLines().findAll { !(it.split(':', 2)[0] in ['renderDistance', 'simulationDistance', 'renderClouds', 'graphicsMode', 'maxFps']) }
+        options.text = (keep + ['renderDistance:4', 'simulationDistance:5', 'renderClouds:"false"', 'graphicsMode:0', 'maxFps:30']).join('\n') + '\n'
+    }
+}
+
+tasks.withType(Jar).configureEach { from('LICENSE') }
+def releaseVersion = project.version.toString()
+processResources {
+    inputs.property 'version', releaseVersion
+    filesMatching('META-INF/neoforge.mods.toml') { expand version: releaseVersion }
+}
+
+def modrinthToken = providers.environmentVariable('MODRINTH_TOKEN').orElse(
+    providers.fileContents(layout.projectDirectory.file(
+        "${System.getProperty('user.home')}/.config/modrinth-token")).asText.map { it.trim() })
+def currentChangelog = providers.fileContents(layout.projectDirectory.file('CHANGELOG.md')).asText.map { text ->
+    def section = text.split(/(?m)^## /).find { it.startsWith("${version}\n") || it.startsWith("${version}\r") }
+    section ? section.substring(section.indexOf('\n') + 1).trim() : ''
+}
+modrinth {
+    debugMode = providers.gradleProperty('modrinthDryRun').isPresent()
+    token = modrinthToken
+    projectId = 'sophisticated-shulker-accessories'
+    versionNumber = project.version.toString()
+    versionName = "${project.version} (NeoForge ${project.minecraft_version})"
+    versionType = 'release'
+    uploadFile = jar
+    additionalFiles { sourcesJar(tasks.named('sourcesJar')) }
+    gameVersions = [project.minecraft_version]
+    loaders = ['neoforge']
+    changelog = currentChangelog
+    environment = 'client_and_server'
+    dependencies {
+        required.project 'accessorify'
+        required.project 'accessories'
+        required.project 'sophisticated-storage'
+        required.project 'sophisticated-core'
+    }
+    syncBodyFrom = file('docs/MODRINTH.md').exists() ? file('docs/MODRINTH.md').text : ''
+}
+tasks.named('modrinth') { notCompatibleWithConfigurationCache('Minotaur reads Task.project') }
+tasks.named('modrinthSyncBody') { notCompatibleWithConfigurationCache('Minotaur reads Task.project') }
+
+// Minotaur 2.10 does not implement -PmodrinthDryRun itself: print a preview and disable the upload.
+if (providers.gradleProperty('modrinthDryRun').isPresent()) {
+    def previewJar = tasks.named('jar').flatMap { it.archiveFileName }
+    def previewSources = tasks.named('sourcesJar').flatMap { it.archiveFileName }
+    def previewVersion = project.version.toString()
+    def previewGameVersion = project.minecraft_version
+    tasks.register('modrinthPreview') {
+        dependsOn tasks.named('jar'), tasks.named('sourcesJar')
+        doLast {
+            println groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+                project: 'sophisticated-shulker-accessories', version: previewVersion,
+                gameVersions: [previewGameVersion], loaders: ['neoforge'],
+                environment: 'client_and_server',
+                required: ['accessorify', 'accessories', 'sophisticated-storage', 'sophisticated-core'],
+                file: previewJar.get(), sources: previewSources.get()]))
+            println currentChangelog.get()
+            println 'Dry run: upload action disabled.'
+        }
+    }
+    tasks.named('modrinth') {
+        dependsOn 'modrinthPreview'
+        onlyIf { false }
+    }
+}
