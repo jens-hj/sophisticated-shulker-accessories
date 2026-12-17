@@ -12,6 +12,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.TagKey;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -104,6 +105,32 @@ public final class WornShulkerTests {
             NetworkEvents.openShulkerBox(player, 1);
             ItemStack kept = player.containerMenu.getSlot(44).getItem();
             test.assertTrue(kept.is(Items.EMERALD) && kept.getCount() == 7, "after reopening slot 44 holds " + kept);
+        });
+    }
+
+    @GameTest(template = "empty")
+    public static void upgradesCanBeChangedWhileWorn(GameTestHelper test) {
+        withPlayer(test, player -> {
+            ItemStack shulker = Rig.shulker("shulker_box");
+            Rig.wear(player, 0, shulker);
+            NetworkEvents.openShulkerBox(player, 0);
+            WornShulkerMenu menu = (WornShulkerMenu) player.containerMenu;
+            test.assertTrue(menu.getNumberOfUpgradeSlots() > 0, "no upgrade slots");
+            ItemStack upgrade = Rig.item("sophisticatedstorage", "pickup_upgrade");
+            test.assertFalse(upgrade.isEmpty(), "pickup upgrade is not an item");
+            Item pickup = upgrade.getItem();
+            menu.setCarried(upgrade);
+            menu.clicked(menu.getFirstUpgradeSlot(), 0, ClickType.PICKUP, player);
+            menu.broadcastChanges();
+            test.assertTrue(menu.getCarried().isEmpty(), "upgrade was not accepted: " + menu.getCarried());
+            test.assertTrue(player.containerMenu == menu, "menu closed after adding an upgrade");
+            player.closeContainer();
+
+            ItemStack stored = Rig.storage(player, shulker).getUpgradeHandler().getStackInSlot(0);
+            test.assertTrue(stored.is(pickup), "box upgrade slot holds " + stored);
+            NetworkEvents.openShulkerBox(player, 0);
+            ItemStack shown = player.containerMenu.getSlot(((WornShulkerMenu) player.containerMenu).getFirstUpgradeSlot()).getItem();
+            test.assertTrue(shown.is(pickup), "after reopening the upgrade slot shows " + shown);
         });
     }
 
