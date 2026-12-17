@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.jensh.shulkeraccessories.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["NetworkEventsMixin"],
+  "client": ["client.UpgradeSettingsTabControlMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
